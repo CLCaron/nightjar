@@ -34,7 +34,7 @@ class RecordViewModel @Inject constructor(
     private val importer: com.example.nightjar.audio.AudioImporter
 ) : ViewModel() {
 
-    private val _state = MutableStateFlow(RecordUiState())
+    private val _state = MutableStateFlow(RecordUiState(capture = capture.state.value))
     val state = _state.asStateFlow()
 
     private val _effects = MutableSharedFlow<RecordEffect>()
@@ -84,6 +84,7 @@ class RecordViewModel @Inject constructor(
                 if (result.ideaId != previousId) result.ideaId?.let { openIdea(it) }
             }
             RecordAction.CreateGroup -> capture.createGroup()
+            RecordAction.DismissNewGroupName -> capture.dismissNewGroupName()
             is RecordAction.OpenGroup -> capture.selectGroup(action.id)
             is RecordAction.RenameGroup -> capture.renameGroup(action.id, action.name)
             is RecordAction.AddGroupToStudio -> capture.addGroupToStudio(action.id)

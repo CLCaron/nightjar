@@ -54,6 +54,7 @@ class CaptureSessionTest {
             id = 1L, ideaId = 42L, clipId = 7L, displayName = "Original Idea",
             sortIndex = 0, latchedTakeId = 1L, inStudio = true))
         coEvery { repo.getCaptureTakes(7L) } returns batch.takes
+        coEvery { repo.hasSavedCaptureTakes(any()) } returns false
         coEvery { repo.getCaptureTake(1L) } returns batch.takes.single()
         coEvery { repo.getIdeaById(42L) } returns IdeaEntity(id = 42L, title = "Idea")
         coEvery { repo.latchCaptureTake(any(), any()) } just Runs
@@ -67,6 +68,58 @@ class CaptureSessionTest {
     private fun begin() {
         capture.start(CaptureOptions())
         capture.foregroundReady(capture.state.value.token)
+    }
+
+    @Test fun `new group can only be named after creation and keeps its default when dismissed`() = runTest(dispatcher) {
+        val group = CaptureGroupEntity(id = 2, ideaId = 42, clipId = 8,
+            displayName = "Group 2", sortIndex = 1)
+        val created = CompletableDeferred<CaptureGroupEntity>()
+        capture.openIdea(42)
+        runCurrent()
+        val previous = capture.state.value.groups
+        coEvery { repo.createCaptureGroup(42) } coAnswers { created.await() }
+        coEvery { repo.getCaptureTakes(8) } returns emptyList()
+
+        capture.createGroup()
+        capture.createGroup()
+        runCurrent()
+        assertTrue(capture.state.value.busy)
+        assertNull(capture.state.value.newGroupToNameId)
+        assertEquals(1L, capture.state.value.openGroupId)
+
+        coEvery { repo.getCaptureGroups(42) } returns previous + group
+        created.complete(group)
+        runCurrent()
+        coVerify(exactly = 1) { repo.createCaptureGroup(42) }
+        assertEquals(group.id, capture.state.value.newGroupToNameId)
+        assertEquals(group.id, capture.state.value.openGroupId)
+        assertTrue(capture.state.value.hasSavedTakes)
+        assertFalse(capture.state.value.busy)
+
+        coEvery { repo.renameCaptureGroup(group.id, "Melody") } throws IllegalStateException("Storage failed")
+        capture.renameGroup(group.id, "Melody")
+        runCurrent()
+        assertEquals(group.id, capture.state.value.newGroupToNameId)
+        assertNotNull(capture.state.value.newGroupNameError)
+
+        capture.dismissNewGroupName()
+        assertNull(capture.state.value.newGroupToNameId)
+        assertNull(capture.state.value.newGroupNameError)
+        assertEquals(group, capture.state.value.groups.last())
+        assertEquals(group.id, capture.state.value.openGroupId)
+    }
+
+    @Test fun `failed creation leaves the previous group open without a name prompt`() = runTest(dispatcher) {
+        capture.openIdea(42)
+        runCurrent()
+        coEvery { repo.createCaptureGroup(42) } throws IllegalStateException("Storage failed")
+
+        capture.createGroup()
+        runCurrent()
+        assertNull(capture.state.value.newGroupToNameId)
+        assertEquals(1L, capture.state.value.openGroupId)
+        assertFalse(capture.state.value.busy)
+        assertEquals("Could not create a group.", capture.state.value.error)
     }
 
     @Test fun `destination changes retain exact playback labels without starting audio`() = runTest(dispatcher) {

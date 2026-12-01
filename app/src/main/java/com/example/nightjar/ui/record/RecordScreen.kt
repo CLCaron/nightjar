@@ -35,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
@@ -97,6 +98,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -275,7 +277,8 @@ internal fun CaptureTakeShelf(state: RecordUiState, onAction: (RecordAction) -> 
             Column(Modifier.fillMaxWidth().heightIn(min = 82.dp)
                 .clip(RoundedCornerShape(5.dp))
                 .background(if (latched) NjPanelInset else RaisedBodyColor)
-                .clickable(enabled = !state.capture.busy && !state.capture.playing && !state.capture.pendingSave) {
+                .toggleable(value = latched, role = Role.Button,
+                    enabled = !state.capture.busy && !state.capture.playing && !state.capture.pendingSave) {
                     onAction(RecordAction.SelectTake(take.id))
                 }.padding(7.dp), verticalArrangement = Arrangement.SpaceBetween) {
                 Text("${take.displayName.uppercase()}  ${captureDurationLabel(take.durationMs)}",
@@ -285,7 +288,7 @@ internal fun CaptureTakeShelf(state: RecordUiState, onAction: (RecordAction) -> 
                     NjWaveform(audioFile = file, modifier = Modifier.fillMaxWidth(),
                         height = 37.dp, barColor = if (latched) NjAmber else NjTrackColors[0])
                 }
-                Text(if (latched) "SELECTED FOR PLAY" else "NOT SELECTED", color = NjMuted,
+                Text(if (latched) "SELECTED TO PLAY" else "SELECT TO PLAY", color = NjMuted,
                     fontFamily = IbmPlexMono, fontSize = 10.sp)
             }
         }
@@ -347,7 +350,8 @@ internal fun HardwareRecordButton(
     isRecording: Boolean,
     enabled: Boolean = true,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    diameter: Dp = 92.dp
 ) {
     val toggleState = rememberMechanicalToggleState(isRecording)
     val depth by toggleState.depth
@@ -419,7 +423,7 @@ internal fun HardwareRecordButton(
 
     Box(
         modifier = modifier
-            .size(92.dp)
+            .size(diameter)
             .semantics { contentDescription = "Record" }
             .clickable(
                 enabled = enabled,
@@ -597,7 +601,7 @@ internal fun HardwareRecordButton(
         // Grain overlay clipped to the body circle
         Box(
             Modifier
-                .size(92.dp * 0.86f * pressScale)
+                .size(diameter * 0.86f * pressScale)
                 .clip(CircleShape)
                 .njGrain(alpha = 0.04f)
         )

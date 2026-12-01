@@ -2,6 +2,8 @@ package com.example.nightjar.ui.record
 
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -37,6 +39,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.nightjar.ui.components.NjButton
@@ -44,6 +48,7 @@ import com.example.nightjar.ui.components.NjKnob
 import com.example.nightjar.ui.components.NjRecessedPanel
 import com.example.nightjar.ui.components.NjLiveWaveform
 import com.example.nightjar.ui.theme.*
+import com.example.nightjar.audio.CapturePhase
 
 /** Transport stays outside the scrolling work area, including when the IME is open. */
 @Composable
@@ -65,6 +70,11 @@ internal fun CaptureWritingWorkspace(
     var editor by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(state.words.text)) }
     val wordsScroll = rememberScrollState()
     var panel by rememberSaveable { mutableStateOf<String?>(null) }
+    val groupToName = capture.groups.find { it.id == capture.newGroupToNameId }
+
+    LaunchedEffect(groupToName?.id) {
+        if (groupToName != null) panel = null
+    }
 
     LaunchedEffect(state.words.text) {
         if (editor.text != state.words.text) {
@@ -90,6 +100,7 @@ internal fun CaptureWritingWorkspace(
     val status = when {
         capture.importing -> "IMPORTING AUDIO"
         capture.loadingIdea -> "LOADING IDEA"
+        capture.changingGroup -> "OPENING GROUP"
         state.isCountingIn -> "COUNT IN"
         state.isRecording -> "TAKE ${capture.takeNumber} / REC"
         state.isSaving -> "SAVING AUDIO"
@@ -123,7 +134,27 @@ internal fun CaptureWritingWorkspace(
     }
     BoxWithConstraints(modifier) {
         val compact = keyboardOpen || maxHeight < 500.dp
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val fixedLayout = compact || landscape || capture.loadingIdea || capture.importing
+        val expanded = !fixedLayout && !capture.hasSavedTakes
+        val settled = remember { Animatable(if (expanded) 0f else 1f) }
+        // Only the first committed recording animates the transition. Loading an Idea,
+        // changing window size, or starting a fresh Idea applies its resting layout directly.
+        LaunchedEffect(expanded, fixedLayout, capture.busy, capture.phase == CapturePhase.SAVED) {
+            when {
+                fixedLayout -> settled.snapTo(1f)
+                expanded -> settled.snapTo(0f)
+                capture.busy -> Unit
+                capture.phase == CapturePhase.SAVED -> settled.animateTo(1f, tween(220))
+                else -> settled.snapTo(1f)
+            }
+        }
+        val progress = if (fixedLayout) 1f else settled.value
+        // Leave room for pending takes and panels even at the larger resting position.
+        val roomToLift = (maxHeight - 540.dp * maxOf(1f, LocalDensity.current.fontScale)).coerceAtLeast(0.dp)
+        val transportLift = minOf(maxHeight * 0.17f, 132.dp, roomToLift) * (1f - progress)
+        val recordSize = if (compact || landscape) 56.dp else lerp(112.dp, 92.dp, progress)
+        Column(Modifier.fillMaxSize().padding(bottom = transportLift),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
             CaptureWorkspaceHeader(state, onLibrary, { openPanel("options") })
             if (landscape) {
                 Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -133,7 +164,8 @@ internal fun CaptureWritingWorkspace(
                         Spacer(Modifier.weight(1f))
                         CaptureLiveDisplay(state, status, compact = true)
                         CapturePlaybackSummary(state, { openPanel("playback") })
-                        CaptureWritingTransport(state, { panel = null; onRecord() }, onAction, Modifier.fillMaxWidth(), compact = true)
+                        CaptureWritingTransport(state, { panel = null; onRecord() }, onAction,
+                            Modifier.fillMaxWidth(), recordSize)
                     }
                     work(Modifier.weight(0.56f).fillMaxHeight(), true)
                 }
@@ -143,9 +175,13 @@ internal fun CaptureWritingWorkspace(
                 work(Modifier.weight(1f).fillMaxWidth(), compact)
                 CaptureLiveDisplay(state, status, compact)
                 CapturePlaybackSummary(state, { openPanel("playback") })
-                CaptureWritingTransport(state, { panel = null; onRecord() }, onAction, Modifier.fillMaxWidth(), compact)
+                CaptureWritingTransport(state, { panel = null; onRecord() }, onAction,
+                    Modifier.fillMaxWidth(), recordSize)
             }
         }
+    }
+    if (groupToName != null) {
+        NameNewCaptureGroup(groupToName, capture.renamingNewGroup, capture.newGroupNameError, onAction)
     }
 }
 
@@ -176,7 +212,7 @@ private fun CaptureDestination(state: RecordUiState, onOpen: () -> Unit) {
         colors = ButtonDefaults.textButtonColors(contentColor = NjOnBg),
         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)) {
         Column(Modifier.weight(1f)) {
-            Text("RECORDING INTO", color = NjMuted, fontFamily = IbmPlexMono, fontSize = 10.sp)
+            Text("RECORD INTO", color = NjMuted, fontFamily = IbmPlexMono, fontSize = 10.sp)
             Text(open?.displayName ?: "Original Idea", color = NjOnBg,
                 style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -297,18 +333,21 @@ private fun CaptureTempoDrawer(state: RecordUiState, onAction: (RecordAction) ->
 
 @Composable
 private fun CaptureWritingTransport(state: RecordUiState, onRecord: () -> Unit,
-    onAction: (RecordAction) -> Unit, modifier: Modifier, compact: Boolean = false) {
+    onAction: (RecordAction) -> Unit, modifier: Modifier, recordSize: Dp) {
     val capture = state.capture
-    Row(modifier.heightIn(min = if (compact) 80.dp else 112.dp), horizontalArrangement = Arrangement.SpaceEvenly,
+    Row(modifier.heightIn(min = recordSize + 20.dp).testTag("capture-transport"),
+        horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically) {
         CaptureTransportKey(text = "Play", icon = Icons.Filled.PlayArrow, isActive = capture.playing,
             enabled = !capture.busy && !capture.pendingSave && capture.groups.any { it.latchedTakeId != null },
             onClick = { onAction(RecordAction.PlayTake) })
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             HardwareRecordButton(state.isRecording,
-                enabled = !state.isSaving && !state.isCountingIn && !capture.loadingIdea && !capture.importing,
+                enabled = !state.isSaving && !state.isCountingIn && !capture.loadingIdea &&
+                    !capture.importing && !capture.creatingGroup && !capture.changingGroup &&
+                    capture.newGroupToNameId == null,
                 onClick = onRecord,
-                modifier = if (compact) Modifier.size(56.dp) else Modifier)
+                diameter = recordSize)
             Text("RECORD", color = NjMuted, fontFamily = IbmPlexMono, fontSize = 10.sp)
         }
         CaptureTransportKey(text = "Stop", icon = Icons.Filled.Stop, accent = NjRecordCoral,

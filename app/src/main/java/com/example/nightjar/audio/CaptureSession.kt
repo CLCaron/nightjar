@@ -56,10 +56,18 @@ data class CaptureState(
     val takeNumber: Int = 0,
     val playing: Boolean = false,
     val pendingSave: Boolean = false,
+    val hasSavedTakes: Boolean = false,
+    val creatingGroup: Boolean = false,
+    val changingGroup: Boolean = false,
+    val newGroupToNameId: Long? = null,
+    val renamingNewGroup: Boolean = false,
+    val newGroupNameError: String? = null,
+    val playbackSelectionError: String? = null,
     val error: String? = null
 ) {
     val recording: Boolean get() = phase == CapturePhase.STARTING || phase == CapturePhase.RECORDING
-    val busy: Boolean get() = recording || phase == CapturePhase.SAVING || loadingIdea || importing
+    val busy: Boolean get() = recording || phase == CapturePhase.SAVING || loadingIdea || importing ||
+        creatingGroup || changingGroup || renamingNewGroup
 }
 
 /** Owns initial capture and finalization independently of the screen and its ViewModel.
@@ -175,50 +183,113 @@ class CaptureSession @Inject constructor(
 
     private suspend fun refreshGroups(preferredClipId: Long? = group?.clipId) {
         val ideaId = state.value.ideaId ?: return
+        val openGroupId = state.value.openGroupId
         val groups = repo.getCaptureGroups(ideaId)
         val open = groups.find { it.clipId == preferredClipId }
             ?: groups.find { it.id == state.value.openGroupId } ?: groups.firstOrNull()
-        group = open?.let { CaptureGroup(ideaId, it.clipId) }
         val takes = open?.let { repo.getCaptureTakes(it.clipId) }.orEmpty()
+        val hasSavedTakes = state.value.hasSavedTakes || takes.isNotEmpty() ||
+            (groups.size > 1 && repo.hasSavedCaptureTakes(ideaId))
         // Read-only labels for selections in groups other than the recording destination.
         val latchedTakes = groups.mapNotNull { selectedGroup ->
             val id = selectedGroup.latchedTakeId ?: return@mapNotNull null
             val take = if (selectedGroup.id == open?.id) takes.find { it.id == id } else repo.getCaptureTake(id)
             take?.let { id to it }
         }.toMap()
-        mutableState.value = state.value.copy(loadingIdea = false,
-            ideaTitle = repo.getIdeaById(ideaId)?.title,
-            groups = groups, latchedTakes = latchedTakes, openGroupId = open?.id,
+        val title = repo.getIdeaById(ideaId)?.title
+        if (state.value.ideaId != ideaId || state.value.openGroupId != openGroupId ||
+            state.value.creatingGroup) return
+        group = open?.let { CaptureGroup(ideaId, it.clipId) }
+        mutableState.value = state.value.copy(loadingIdea = false, ideaTitle = title,
+            groups = groups, latchedTakes = latchedTakes, openGroupId = open?.id, hasSavedTakes = hasSavedTakes,
             takes = takes, takeFiles = takes.associate { it.id to storage.getAudioFile(it.audioFileName) },
             selectedTakeId = takes.lastOrNull()?.id,
             file = takes.lastOrNull()?.let { storage.getAudioFile(it.audioFileName) })
     }
 
     fun createGroup() {
-        if (state.value.busy || state.value.pendingSave || state.value.playing) return
+        if (state.value.busy || state.value.pendingSave || state.value.playing ||
+            state.value.newGroupToNameId != null || auditionStartJob?.isActive == true) return
+        mutableState.value = state.value.copy(creatingGroup = true, error = null)
         scope.launch {
             try {
-                val created = repo.createCaptureGroup(ensureIdeaId())
-                refreshGroups(created.clipId)
+                val ideaId = ensureIdeaId()
+                val title = state.value.ideaTitle ?: repo.getIdeaById(ideaId)?.title
+                val created = repo.createCaptureGroup(ideaId)
+                group = CaptureGroup(ideaId, created.clipId)
+                mutableState.value = state.value.copy(
+                    ideaTitle = title,
+                    groups = state.value.groups + created,
+                    openGroupId = created.id,
+                    newGroupToNameId = created.id,
+                    takes = emptyList(),
+                    takeFiles = emptyMap(),
+                    selectedTakeId = null,
+                    file = null
+                )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Could not create recording group", e)
                 mutableState.value = state.value.copy(error = "Could not create a group.")
+            } finally {
+                mutableState.value = state.value.copy(creatingGroup = false)
             }
         }
+    }
+
+    fun dismissNewGroupName() {
+        if (state.value.renamingNewGroup) return
+        mutableState.value = state.value.copy(newGroupToNameId = null, newGroupNameError = null)
     }
 
     fun selectGroup(id: Long) {
         if (state.value.busy || state.value.pendingSave || state.value.playing) return
         val target = state.value.groups.find { it.id == id } ?: return
         stopAudition()
-        scope.launch { refreshGroups(target.clipId) }
+        mutableState.value = state.value.copy(changingGroup = true, error = null)
+        scope.launch {
+            try {
+                refreshGroups(target.clipId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Could not open recording group", e)
+                mutableState.value = state.value.copy(error = "Could not open this group.")
+            } finally {
+                mutableState.value = state.value.copy(changingGroup = false)
+            }
+        }
     }
 
     fun renameGroup(id: Long, name: String) {
         if (state.value.busy || state.value.pendingSave) return
+        val newName = name.trim().take(40)
+        if (newName.isEmpty() || state.value.groups.none { it.id == id }) return
+        val namingNewGroup = state.value.newGroupToNameId == id
+        if (namingNewGroup) {
+            mutableState.value = state.value.copy(renamingNewGroup = true, newGroupNameError = null)
+        }
         scope.launch {
-            try { repo.renameCaptureGroup(id, name); refreshGroups() }
-            catch (e: Exception) { Log.e(TAG, "Could not rename group", e) }
+            try {
+                repo.renameCaptureGroup(id, newName)
+                val current = state.value
+                mutableState.value = current.copy(
+                    groups = current.groups.map { if (it.id == id) it.copy(displayName = newName) else it },
+                    newGroupToNameId = if (namingNewGroup) null else current.newGroupToNameId
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Could not rename group", e)
+                mutableState.value = if (namingNewGroup) {
+                    state.value.copy(newGroupNameError = "Could not save the name. Try again.")
+                } else {
+                    state.value.copy(error = "Could not rename the group.")
+                }
+            } finally {
+                if (namingNewGroup) mutableState.value = state.value.copy(renamingNewGroup = false)
+            }
         }
     }
 
@@ -241,6 +312,7 @@ class CaptureSession @Inject constructor(
         scope.launch {
             try {
                 repo.latchCaptureTake(open, if (open.latchedTakeId == id) null else id)
+                mutableState.value = state.value.copy(playbackSelectionError = null)
                 refreshGroups()
             } catch (e: Exception) {
                 Log.e(TAG, "Could not select take", e)
@@ -278,18 +350,24 @@ class CaptureSession @Inject constructor(
         if (state.value.busy || state.value.pendingSave || state.value.playing) return
         val target = state.value.groups.find { it.id == id } ?: return
         scope.launch {
-            try { repo.latchCaptureTake(target, null); refreshGroups() }
+            try {
+                repo.latchCaptureTake(target, null)
+                mutableState.value = state.value.copy(playbackSelectionError = null)
+                refreshGroups()
+            }
             catch (e: Exception) { Log.e(TAG, "Could not clear take selection", e) }
         }
     }
 
     private suspend fun playLatched(takeIds: List<Long>) {
+        var planningPlayback = true
         try {
             require(takeIds.size <= 2) { "Select one take, or a recording and its original backing take." }
             val takes = takeIds.map { requireNotNull(repo.getCaptureTake(it)) { "This take is no longer available." } }
             val backings = if (takes.size == 2) takes.associate { it.id to repo.getCaptureBackings(it.id) }
                 else emptyMap()
             val plan = CapturePlaybackPlanner.plan(takes, backings)
+            planningPlayback = false
             engine.pause()
             engine.removeAllTracks()
             engine.clearLoopRegion()
@@ -306,7 +384,7 @@ class CaptureSession @Inject constructor(
             engine.seekTo(0)
             engine.play()
             auditionTakes = plan.slots.map { it.take }
-            mutableState.value = state.value.copy(playing = true, error = null)
+            mutableState.value = state.value.copy(playing = true, error = null, playbackSelectionError = null)
             auditionJob = scope.launch {
                 while (isActive) {
                     delay(50)
@@ -327,7 +405,13 @@ class CaptureSession @Inject constructor(
             engine.setEndlessPlayback(false)
             engine.clearLoopRegion()
             auditionTakes = emptyList()
-            mutableState.value = state.value.copy(playing = false, error = e.message ?: "Could not play this take.")
+            val message = e.message ?: "Could not play this take."
+            if (planningPlayback && takeIds.size > 1 && e is IllegalArgumentException) {
+                mutableState.value = state.value.copy(playing = false,
+                    error = null, playbackSelectionError = message)
+            } else {
+                mutableState.value = state.value.copy(playing = false, error = message, playbackSelectionError = null)
+            }
         }
     }
 
@@ -514,6 +598,7 @@ class CaptureSession @Inject constructor(
             recordingStartFrame = -1L
             recordingCorrectionFrames = 0L
             mutableState.value = state.value.copy(phase = CapturePhase.SAVED, ideaId = saved.group.ideaId,
+                hasSavedTakes = true,
                 file = parts.last().file, takes = state.value.takes + saved.takes,
                 selectedTakeId = newest.id, pendingSave = false, amplitudes = emptyList(),
                 pendingTakeWaveforms = emptyList())

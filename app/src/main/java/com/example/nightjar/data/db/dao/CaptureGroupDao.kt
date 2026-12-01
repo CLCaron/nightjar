@@ -12,6 +12,14 @@ interface CaptureGroupDao {
     @Query("SELECT * FROM capture_groups WHERE ideaId = :ideaId ORDER BY sortIndex, id")
     suspend fun forIdea(ideaId: Long): List<CaptureGroupEntity>
 
+    @Query("""
+        SELECT EXISTS (
+            SELECT 1 FROM capture_groups JOIN takes ON takes.clipId = capture_groups.clipId
+            WHERE capture_groups.ideaId = :ideaId
+        )
+    """)
+    suspend fun hasSavedTakes(ideaId: Long): Boolean
+
     @Query("SELECT * FROM capture_groups WHERE clipId = :clipId LIMIT 1")
     suspend fun forClip(clipId: Long): CaptureGroupEntity?
 

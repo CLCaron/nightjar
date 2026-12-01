@@ -10,6 +10,8 @@ Named after a nocturnal songbird, this app is designed around late-night creativ
 
 ## How it works
 
+A fresh Idea puts a larger Record button within reach. The first recording keeps Record, Play and Stop in place. After the first successful save, the transport settles lower once, and the take list scrolls when it fills. New Group opens with its default name selected so you can type immediately or keep the default. Record into shows the next recording destination, and Selected to play shows what will play.
+
 Capture home layout: fresh capture, imported audio and an existing Idea share one workspace. Sound, Write and Import sit above one recording destination; selected playback has its own summary above permanent Play, Record and Stop. Options and group management use the content area so the transport stays reachable. The meter stays compact, take labels use plain language, and writing keeps the full content width on smaller layouts. This is a Capture Test UI checkpoint; phone layout and listening acceptance are pending.
 
 Screenshot refinement: Library and Options use quiet text navigation, and tapping the recording destination opens its selector. Each destination has its own Rename action, which leaves the current destination unchanged. The empty take area has no placeholder or zero-count heading. A live-only readout sits beside the transport; saved waveforms appear only in their take cards. Playback selection uses a quiet readout, and Play and Stop have square faces with fixed captions beneath. Positive recordings shorter than a second display <1s. These changes preserve existing capture, playback and save behavior.

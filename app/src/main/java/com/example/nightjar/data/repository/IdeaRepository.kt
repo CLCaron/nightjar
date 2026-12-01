@@ -93,6 +93,8 @@ class IdeaRepository(
 
     suspend fun getCaptureTake(id: Long): TakeEntity? = takeDao.getTakeById(id)
 
+    suspend fun hasSavedCaptureTakes(ideaId: Long): Boolean = captureGroupDao.hasSavedTakes(ideaId)
+
     suspend fun getCaptureBackings(takeId: Long): List<CaptureBackingEntity> =
         captureBackingDao.forTake(takeId)
 

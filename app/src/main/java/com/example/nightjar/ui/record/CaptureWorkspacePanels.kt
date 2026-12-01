@@ -3,11 +3,14 @@ package com.example.nightjar.ui.record
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -21,10 +24,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.nightjar.ui.components.NjButton
+import com.example.nightjar.data.db.entity.CaptureGroupEntity
 import com.example.nightjar.ui.theme.*
 
 /** Panels occupy the content area only: the transport remains reachable. */
@@ -53,8 +61,14 @@ internal fun CapturePlaybackSummary(state: RecordUiState, onOpen: () -> Unit) {
         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
         colors = ButtonDefaults.textButtonColors(contentColor = NjOnBg)) {
         Column(Modifier.weight(1f)) {
-            Text(if (state.capture.playing) "PLAYING" else "SELECTED FOR PLAY",
-                color = NjMuted, fontFamily = IbmPlexMono, fontSize = 10.sp)
+            val selectionError = state.capture.playbackSelectionError
+            val heading = when {
+                selectionError != null -> "CAN'T PLAY TOGETHER"
+                state.capture.playing -> "PLAYING"
+                else -> "SELECTED TO PLAY"
+            }
+            Text(heading, color = if (selectionError == null) NjMuted else NjRecordCoral,
+                fontFamily = IbmPlexMono, fontSize = 10.sp)
             Text(if (selected.isEmpty()) "Nothing selected" else selected.joinToString(" + ") { group ->
                 val take = state.capture.latchedTakes[group.latchedTakeId]
                 if (take != null) "${group.displayName} · ${take.displayName}" else group.displayName
@@ -92,8 +106,10 @@ internal fun CaptureWorkspacePanel(
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             when (panel) {
                 "groups" -> {
-                    if (!canSelect) PanelExplanation("Stop before changing where you record.")
-                    PanelExplanation("Each group holds alternate takes of one sound.")
+                    NjButton(text = "New Group", enabled = canSelect,
+                        onClick = { onAction(RecordAction.CreateGroup) }, modifier = Modifier.fillMaxWidth())
+                    if (!canSelect && !capture.creatingGroup) PanelExplanation("Stop before changing where you record.")
+                    PanelExplanation("Keep alternate takes of the same sound together.")
                     if (capture.groups.isEmpty()) PanelExplanation("Original Idea is ready to record.")
                     capture.groups.forEach { group ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -125,14 +141,13 @@ internal fun CaptureWorkspacePanel(
                         }
                     }
                     HorizontalDivider(color = NjOutline)
-                    NjButton(text = "New Group", enabled = canSelect,
-                        onClick = { onAction(RecordAction.CreateGroup); onClose() }, modifier = Modifier.fillMaxWidth())
                     NjButton(text = "Add to Studio", caption = open?.displayName,
                         enabled = open != null && !open.inStudio && canEdit,
                         onClick = { open?.let { onAction(RecordAction.AddGroupToStudio(it.id)) } }, modifier = Modifier.fillMaxWidth())
                     if (open?.inStudio == true) PanelExplanation("This group is available in Studio.")
                 }
                 "playback" -> {
+                    capture.playbackSelectionError?.let { PanelExplanation(it) }
                     val selected = capture.groups.filter { it.latchedTakeId != null }
                     if (selected.isEmpty()) PanelExplanation("Select a take in Sound, then press Play.")
                     if (!canSelect) PanelExplanation("Stop before changing playback selection.")
@@ -162,6 +177,51 @@ internal fun CaptureWorkspacePanel(
             }
         }
     }
+}
+
+@Composable
+internal fun NameNewCaptureGroup(
+    group: CaptureGroupEntity,
+    saving: Boolean,
+    error: String?,
+    onAction: (RecordAction) -> Unit
+) {
+    var name by rememberSaveable(group.id, stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(group.displayName, selection = TextRange(0, group.displayName.length)))
+    }
+    val canSave = name.text.isNotBlank() && !saving
+    val save = {
+        if (canSave) onAction(RecordAction.RenameGroup(group.id, name.text.trim()))
+    }
+    val useDefault = { onAction(RecordAction.DismissNewGroupName) }
+
+    AlertDialog(
+        onDismissRequest = useDefault,
+        title = { Text("Name your group") },
+        text = {
+            // Request focus inside the dialog so the keyboard targets its window.
+            val focus = remember { FocusRequester() }
+            val keyboard = LocalSoftwareKeyboardController.current
+            LaunchedEffect(focus) {
+                focus.requestFocus()
+                keyboard?.show()
+            }
+            OutlinedTextField(
+                value = name,
+                onValueChange = { input -> if (input.text.length <= 40) name = input },
+                label = { Text("Group name") },
+                singleLine = true,
+                enabled = !saving,
+                isError = error != null,
+                supportingText = if (error != null) ({ Text(error) }) else null,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { save() }),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus)
+            )
+        },
+        confirmButton = { NjButton(text = "Done", enabled = canSave, onClick = save) },
+        dismissButton = { CaptureTextControl("Use default name", enabled = !saving, onClick = useDefault) }
+    )
 }
 
 @Composable

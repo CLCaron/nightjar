@@ -76,6 +76,7 @@ sealed interface RecordAction {
     data object RequestAudioImport : RecordAction
     data class ImportAudio(val uri: android.net.Uri) : RecordAction
     data object CreateGroup : RecordAction
+    data object DismissNewGroupName : RecordAction
     data class OpenGroup(val id: Long) : RecordAction
     data class RenameGroup(val id: Long, val name: String) : RecordAction
     data class AddGroupToStudio(val id: Long) : RecordAction
